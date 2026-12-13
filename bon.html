@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Votre bon cadeau — PilotExperience</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@500;600&family=Barlow+Condensed:wght@500;600;700&family=Caveat:wght@600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#14171a; --card:#1d2125; --text:#f2f2f2; --muted:#9aa3ab; --orange:#e8761f; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: system-ui, sans-serif; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  canvas { width: 100%; height: auto; border-radius: 10px; display:block; background:#000; }
+  .form { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 20px 0; }
+  .form .full { grid-column: 1 / -1; }
+  label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:4px; }
+  input, textarea { width:100%; padding:10px 12px; border-radius:8px; border:1px solid #333a40; background:var(--card); color:var(--text); font:inherit; }
+  textarea { resize: vertical; min-height: 70px; }
+  .actions { display:flex; gap:10px; flex-wrap:wrap; }
+  button { padding:11px 18px; border:0; border-radius:8px; font:inherit; font-weight:600; cursor:pointer; background:var(--orange); color:#fff; }
+  button.secondary { background:#2b3238; }
+  .msg { padding:12px 14px; border-radius:8px; margin-bottom:16px; }
+  .msg.error { background:#4a1f1f; color:#ffd2d2; }
+  .msg.info { background:#2b2a1d; color:#ffe9a8; }
+  .hint { color:var(--muted); font-size:.85rem; margin-top:14px; }
+  @media (max-width:640px){ .form{grid-template-columns:1fr;} }
+  @media print {
+    @page { size: A4 landscape; margin: 0; }
+    body { background:#fff; }
+    .wrap { padding:0; max-width:none; }
+    .no-print { display:none !important; }
+    canvas { border-radius:0; width:297mm; height:auto; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="no-print">
+    <h1>Votre bon cadeau</h1>
+    <p class="lead">Complétez les informations ci-dessous : le pack et le code sont déjà inscrits sur le bon.</p>
+  </div>
+
+  <div id="notice" class="msg error no-print" style="display:none;"></div>
+
+  <canvas id="bon" width="1536" height="1024"></canvas>
+
+  <div id="controls" class="no-print" style="display:none;">
+    <div class="form">
+      <div>
+        <label for="pour">Pour</label>
+        <input id="pour" maxlength="32" placeholder="Prénom de la personne gâtée" autocomplete="off">
+      </div>
+      <div>
+        <label for="de">De la part de</label>
+        <input id="de" maxlength="32" placeholder="Votre prénom" autocomplete="off">
+      </div>
+      <div class="full">
+        <label for="message">Message (2 lignes maximum)</label>
+        <textarea id="message" maxlength="140" placeholder="Votre petit mot…"></textarea>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="dl">Télécharger l'image</button>
+      <button id="print" class="secondary">Imprimer</button>
+    </div>
+    <p class="hint">Le bénéficiaire réservera sa séance avec le code inscrit sur le bon, sur <span id="host"></span>.</p>
+  </div>
+</div>
+
+<script>
+const params = new URLSearchParams(location.search);
+const code = (params.get("bon") || "").trim().toUpperCase();
+
+const canvas = document.getElementById("bon");
+const ctx = canvas.getContext("2d");
+const notice = document.getElementById("notice");
+
+const ORANGE = "#e8761f";
+let voucher = null;
+let template = null;
+
+function showNotice(text, type = "error") {
+  notice.className = "msg " + type + " no-print";
+  notice.textContent = text;
+  notice.style.display = "block";
+}
+
+/* "Pack Duo" -> "DUO" ; retire "pack" et "pilot experience" du nom */
+function packLabel(name) {
+  return String(name || "")
+    .replace(/pilot\s*experience/ig, "")
+    .replace(/^\s*pack\s+/i, "")
+    .replace(/[-–—]\s*$/, "")
+    .trim()
+    .toUpperCase() || String(name || "").toUpperCase();
+}
+
+/* Texte centré, rétréci si trop large */
+function fitText(text, cx, y, maxWidth, font, color, spacing = 0) {
+  let size = font.size;
+  ctx.fillStyle = color;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  do {
+    ctx.font = `${font.weight} ${size}px ${font.family || '"Barlow Condensed"'}, sans-serif`;
+    ctx.letterSpacing = spacing + "px";
+    if (ctx.measureText(text).width <= maxWidth) break;
+    size -= 2;
+  } while (size > 12);
+  ctx.fillText(text, cx, y);
+  ctx.letterSpacing = "0px";
+}
+
+/* Texte manuscrit aligné à gauche sur une ligne pointillée */
+function handwriting(text, x, y, maxWidth, size = 28) {
+  ctx.fillStyle = "#f4f4f4";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  let s = size;
+  do {
+    ctx.font = `600 ${s}px Caveat, cursive`;
+    if (ctx.measureText(text).width <= maxWidth) break;
+    s -= 2;
+  } while (s > 14);
+  ctx.fillText(text, x, y);
+}
+
+/* Coupe un message en 2 lignes max selon la largeur */
+function wrapTwoLines(text, maxWidth) {
+  ctx.font = "600 33px Caveat, cursive";
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines = [""];
+  for (const w of words) {
+    const test = (lines[lines.length - 1] + " " + w).trim();
+    if (ctx.measureText(test).width <= maxWidth || !lines[lines.length - 1]) {
+      lines[lines.length - 1] = test;
+    } else if (lines.length < 2) {
+      lines.push(w);
+    } else {
+      lines[1] = (lines[1] + " " + w).trim();
+    }
+  }
+  return lines;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(template, 0, 0, canvas.width, canvas.height);
+
+  /* 1. Encadré du pack : fond noir uni, on repeint l'intérieur puis on écrit */
+  ctx.fillStyle = "#000";
+  ctx.fillRect(232, 504, 600, 160);
+
+  fitText("PACK", 531, 548, 300, { size: 40, weight: 500 }, "#f2f2f2", 2);
+  fitText(packLabel(voucher.session && voucher.session.name), 531, 610, 540,
+          { size: 62, weight: 500, family: "Montserrat" }, "#ffffff", 9);
+  fitText("CODE  " + voucher.code, 531, 649, 540,
+          { size: 34, weight: 600 }, ORANGE, 5);
+
+  /* 2. Champs personnalisables */
+  const pour = document.getElementById("pour").value.trim();
+  const de = document.getElementById("de").value.trim();
+  const message = document.getElementById("message").value;
+
+  if (pour) handwriting(pour, 136, 765, 335, 30);
+  if (de) handwriting(de, 628, 764, 325, 30);
+
+  const lines = wrapTwoLines(message, 815);
+  if (lines[0]) handwriting(lines[0], 136, 855, 815, 30);
+  if (lines[1]) handwriting(lines[1], 136, 901, 815, 30);
+
+  /* 3. Rappel de réservation (de part et d'autre du filet du bas) */
+  ctx.fillStyle = "#c9ced2";
+  ctx.font = '500 24px "Barlow Condensed", sans-serif';
+  ctx.letterSpacing = "1px";
+  ctx.textAlign = "left";
+  ctx.fillText("RÉSERVEZ SUR " + location.host.toUpperCase(), 52, 984);
+  if (voucher.expiresAt) {
+    const d = new Date(voucher.expiresAt + "T12:00:00")
+      .toLocaleDateString("fr-FR");
+    ctx.textAlign = "right";
+    ctx.fillText("VALABLE JUSQU'AU " + d, 1484, 984);
+  }
+  ctx.letterSpacing = "0px";
+}
+
+async function init() {
+  if (!code) {
+    showNotice("Lien incomplet : le code du bon est manquant.");
+    return;
+  }
+
+  try {
+    const r = await fetch("/api/voucher?view=1&code=" + encodeURIComponent(code));
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Bon introuvable.");
+    voucher = d;
+  } catch (e) {
+    showNotice(e.message);
+    return;
+  }
+
+  template = new Image();
+  template.src = "/assets/bon-cadeau.png";
+  await new Promise((ok, ko) => { template.onload = ok; template.onerror = ko; })
+    .catch(() => showNotice("Le visuel du bon n'a pas pu être chargé."));
+
+  try {
+    await Promise.all([
+      document.fonts.load('700 58px "Barlow Condensed"'),
+      document.fonts.load('600 30px Caveat'),
+      document.fonts.load('500 62px Montserrat')
+    ]);
+  } catch (e) {}
+
+  if (voucher.status === "used") {
+    showNotice("Ce bon a déjà été utilisé pour une réservation.", "info");
+  }
+
+  document.getElementById("controls").style.display = "block";
+  document.getElementById("host").textContent = location.host;
+  ["pour", "de", "message"].forEach(id =>
+    document.getElementById(id).addEventListener("input", draw));
+
+  draw();
+}
+
+document.getElementById("dl").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.download = "bon-cadeau-pilotexperience-" + code + ".png";
+  a.href = canvas.toDataURL("image/png");
+  a.click();
+});
+
+document.getElementById("print").addEventListener("click", () => window.print());
+
+init();
+</script>
+</body>
+</html>

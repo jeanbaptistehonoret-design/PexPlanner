@@ -393,6 +393,30 @@
   </div>
 
   <div class="card">
+    <h2>Bons cadeaux</h2>
+
+    <div class="small">
+      Chaque bon génère un lien de réservation unique, à usage unique, verrouillé sur le pack choisi.
+    </div>
+
+    <div class="toolbar" style="margin-top:10px;">
+      <select id="voucherSession"></select>
+      <select id="voucherParticipants">
+        <option value="1">1 participant</option>
+        <option value="2">2 participants</option>
+        <option value="3">3 participants</option>
+        <option value="4">4 participants</option>
+      </select>
+      <input id="voucherRecipient" placeholder="Bénéficiaire / acheteur (optionnel)">
+      <input id="voucherExpires" type="date" title="Date d'expiration (optionnel)">
+      <input id="voucherQty" type="number" min="1" max="50" value="1" style="width:70px;" title="Quantité">
+      <button class="success" onclick="createVoucher()">+ Générer</button>
+    </div>
+
+    <div id="vouchersContainer"></div>
+  </div>
+
+  <div class="card">
     <h2>Réservations</h2>
 
     <div id="bookingsContainer"></div>
@@ -740,8 +764,13 @@ async function loadData() {
       bookings: Array.isArray(result.bookings) ? result.bookings : [],
       openingHours: Array.isArray(result.openingHours) ? result.openingHours : [],
       specialHours: Array.isArray(result.specialHours) ? result.specialHours : [],
-      blockedPeriods: Array.isArray(result.blockedPeriods) ? result.blockedPeriods : []
+      blockedPeriods: Array.isArray(result.blockedPeriods) ? result.blockedPeriods : [],
+      vouchers: Array.isArray(result.vouchers) ? result.vouchers : []
     };
+
+    if (result.vouchersError) {
+      showMessage("Table vouchers manquante : exécutez supabase-vouchers.sql dans Supabase.", "error");
+    }
 
     populateFilters();
     renderCalendar();
@@ -749,6 +778,7 @@ async function loadData() {
     renderBookings(data.bookings);
     renderSpecialHours(data.specialHours);
     renderBlocked(data.blockedPeriods);
+    renderVouchers();
 
   } catch (error) {
     console.error(error);
@@ -1230,6 +1260,174 @@ async function releaseBooking(bookingId, slotId) {
   }
 }
 
+
+
+/* =========================
+   BONS CADEAUX
+========================= */
+
+function voucherLink(code) {
+  return location.origin + "/?bon=" + encodeURIComponent(code);
+}
+
+function voucherCardLink(code) {
+  return location.origin + "/bon.html?bon=" + encodeURIComponent(code);
+}
+
+async function copyVoucherMail(code) {
+  const v = (data.vouchers || []).find(x => x.code === code);
+  const s = v && data.sessions.find(x => String(x.id) === String(v.session_id));
+  const text =
+`Objet : Votre bon cadeau PilotExperience${s ? " – " + s.name : ""}
+
+Bonjour,
+
+Merci pour votre achat ! Voici votre bon cadeau${s ? " (" + s.name + ")" : ""}.
+
+Code du bon : ${code}
+
+1) Personnalisez votre bon (nom de la personne, message), puis téléchargez-le ou imprimez-le :
+${voucherCardLink(code)}
+
+2) La personne qui le reçoit réserve sa séance, au jour et à l'heure de son choix :
+${voucherLink(code)}
+
+À très bientôt,
+L'équipe PilotExperience`;
+  try {
+    await navigator.clipboard.writeText(text);
+    showMessage("Mail copié.");
+  } catch (e) {
+    prompt("Copiez le mail :", text);
+  }
+}
+
+function renderVouchers() {
+
+  const select = document.getElementById("voucherSession");
+  const previous = select.value;
+  select.innerHTML = data.sessions
+    .map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`)
+    .join("");
+  if (previous) select.value = previous;
+
+  const container = document.getElementById("vouchersContainer");
+  const items = data.vouchers || [];
+
+  if (!items.length) {
+    container.innerHTML = '<div class="small" style="margin-top:10px;">Aucun bon.</div>';
+    return;
+  }
+
+  const sessionName = id => {
+    const s = data.sessions.find(x => String(x.id) === String(id));
+    return s ? s.name : id;
+  };
+
+  container.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>Code</th><th>Pack</th><th>Pers.</th><th>Bénéficiaire</th>
+          <th>Expire</th><th>Statut</th><th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items.map(v => `
+          <tr>
+            <td><strong>${escapeHtml(v.code)}</strong></td>
+            <td>${escapeHtml(sessionName(v.session_id))}</td>
+            <td>${escapeHtml(v.participants)}</td>
+            <td>${escapeHtml(v.recipient_name || "")}</td>
+            <td>${escapeHtml(v.expires_at || "")}</td>
+            <td>${v.status === "used" ? "Utilisé" : "Actif"}</td>
+            <td>
+              <button onclick="copyVoucherMail('${escapeHtml(v.code)}')">Copier le mail</button>
+              <button class="secondary" onclick="copyVoucherLink('${escapeHtml(v.code)}')">Lien réservation</button>
+              <button class="secondary" onclick="window.open(voucherCardLink('${escapeHtml(v.code)}'), '_blank')">Voir le bon</button>
+              <button class="danger" onclick="deleteVoucher('${escapeHtml(v.id)}')">Supprimer</button>
+            </td>
+          </tr>`).join("")}
+      </tbody>
+    </table>`;
+}
+
+async function copyVoucherLink(code) {
+  const link = voucherLink(code);
+  try {
+    await navigator.clipboard.writeText(link);
+    showMessage("Lien copié : " + link);
+  } catch (e) {
+    prompt("Copiez le lien :", link);
+  }
+}
+
+async function createVoucher() {
+
+  const sessionId = document.getElementById("voucherSession").value;
+
+  if (!sessionId) {
+    showMessage("Choisissez un pack.", "error");
+    return;
+  }
+
+  try {
+    const response = await fetch("/api/admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "createVoucher",
+        password: adminPassword,
+        sessionId,
+        participants: document.getElementById("voucherParticipants").value,
+        recipientName: document.getElementById("voucherRecipient").value.trim(),
+        expiresAt: document.getElementById("voucherExpires").value || null,
+        quantity: document.getElementById("voucherQty").value
+      })
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      showMessage(result.error || "Erreur.", "error");
+      return;
+    }
+
+    document.getElementById("voucherRecipient").value = "";
+    showMessage(result.vouchers.length + " bon(s) créé(s).");
+    await loadData();
+
+  } catch (error) {
+    console.error(error);
+    showMessage("Erreur serveur.", "error");
+  }
+}
+
+async function deleteVoucher(voucherId) {
+
+  if (!confirm("Supprimer ce bon ? Son lien ne fonctionnera plus.")) return;
+
+  try {
+    const response = await fetch("/api/admin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "deleteVoucher", password: adminPassword, voucherId })
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      showMessage(result.error || "Erreur.", "error");
+      return;
+    }
+
+    await loadData();
+
+  } catch (error) {
+    console.error(error);
+    showMessage("Erreur serveur.", "error");
+  }
+}
 
 /* =========================
    OUVERTURES SPECIALES

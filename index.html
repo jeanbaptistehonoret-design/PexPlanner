@@ -416,6 +416,8 @@ textarea {
 
     <div class="content">
 
+      <div id="voucherBanner" class="message" style="display:none;"></div>
+
       <div class="controls">
 
         <div class="field">
@@ -670,6 +672,60 @@ let slots = [];
 let sessions = [];
 let selectedSlot = null;
 
+/* Lien de réservation bon cadeau : /?bon=CODE */
+const voucherCode = (
+  new URLSearchParams(location.search).get("bon") || ""
+).trim().toUpperCase();
+let voucher = null;
+let voucherError = null;
+let voucherUsed = false;
+
+async function loadVoucher() {
+  if (!voucherCode || voucher || voucherError) return;
+  const banner = document.getElementById("voucherBanner");
+  try {
+    const r = await fetch(API + "/voucher?code=" + encodeURIComponent(voucherCode));
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Bon invalide.");
+    voucher = d;
+  } catch (e) {
+    voucherError = e.message;
+    banner.className = "message error";
+    banner.style.display = "block";
+    banner.textContent = voucherError;
+  }
+}
+
+function applyVoucher() {
+  if (!voucher || !voucher.session) return;
+  const select = document.getElementById("sessionType");
+  if (![...select.options].some(o => String(o.value) === String(voucher.session.id))) {
+    const o = document.createElement("option");
+    o.value = voucher.session.id;
+    o.textContent = voucher.session.name;
+    select.appendChild(o);
+  }
+  select.value = voucher.session.id;
+  select.disabled = true;
+
+  const ticket = document.getElementById("ticket");
+  ticket.value = voucher.code;
+  ticket.readOnly = true;
+
+  const p = document.getElementById("participants");
+  p.value = String(voucher.participants);
+  p.disabled = true;
+
+  const banner = document.getElementById("voucherBanner");
+  banner.className = "message success";
+  banner.style.display = "block";
+  banner.textContent =
+    "Bon cadeau " + voucher.code + " : " + voucher.session.name +
+    " (" + voucher.participants + " participant" +
+    (voucher.participants > 1 ? "s" : "") +
+    "). Choisissez votre créneau.";
+}
+
 
 /* =====================================================
    OUTILS
@@ -783,6 +839,15 @@ async function loadPlanning() {
 
   try {
 
+    await loadVoucher();
+
+    if (voucherError) {
+      status.textContent = "";
+      document.getElementById("sessionType").innerHTML = "";
+      document.getElementById("calendar").innerHTML = "";
+      return;
+    }
+
     const response =
       await fetch(
         API + "/slots",
@@ -873,6 +938,8 @@ async function loadPlanning() {
 
     });
 
+
+    applyVoucher();
 
     renderCalendar();
 
@@ -1349,6 +1416,11 @@ document
 
       };
 
+      if (voucher) {
+        bookingData.voucherCode = voucher.code;
+        bookingData.participants = voucher.participants;
+      }
+
 
       try {
 
@@ -1432,6 +1504,15 @@ document
         selectedSlot =
           null;
 
+        if (voucher) {
+          voucherUsed = true;
+          const banner = document.getElementById("voucherBanner");
+          banner.className = "message success";
+          banner.textContent = "Votre bon a bien été utilisé. À bientôt !";
+          document.getElementById("calendar").innerHTML = "";
+          document.getElementById("status").textContent = "";
+          return;
+        }
 
         await loadPlanning();
 

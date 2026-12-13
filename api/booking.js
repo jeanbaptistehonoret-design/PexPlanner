@@ -24,7 +24,8 @@ export default async function handler(req, res) {
       phone,
       ticket,
       participants,
-      comment
+      comment,
+      voucherCode
     } = req.body;
 
     // Vérification des champs obligatoires
@@ -33,7 +34,7 @@ export default async function handler(req, res) {
       !firstName ||
       !lastName ||
       !email ||
-      !ticket
+      (!ticket && !voucherCode)
     ) {
       return res.status(400).json({
         error: "Champs obligatoires manquants"
@@ -71,6 +72,57 @@ export default async function handler(req, res) {
       });
     }
 
+    // Bon cadeau : validation + verrouillage (usage unique)
+    let voucher = null;
+
+    if (voucherCode) {
+      const code = String(voucherCode).trim().toUpperCase();
+
+      const { data: v } = await supabase
+        .from("vouchers")
+        .select("*")
+        .eq("code", code)
+        .maybeSingle();
+
+      if (!v) {
+        return res.status(404).json({ error: "Bon cadeau introuvable" });
+      }
+
+      if (v.expires_at && v.expires_at < new Date().toISOString().slice(0, 10)) {
+        return res.status(410).json({ error: "Ce bon a expiré" });
+      }
+
+      if (String(v.session_id) !== String(slot.session_id)) {
+        return res.status(400).json({
+          error: "Ce créneau ne correspond pas au pack de votre bon"
+        });
+      }
+
+      // Réservation atomique du bon : un seul appel peut passer de active à used
+      const { data: claimed } = await supabase
+        .from("vouchers")
+        .update({ status: "used", used_at: new Date().toISOString() })
+        .eq("id", v.id)
+        .eq("status", "active")
+        .select()
+        .maybeSingle();
+
+      if (!claimed) {
+        return res.status(409).json({ error: "Ce bon a déjà été utilisé" });
+      }
+
+      voucher = claimed;
+    }
+
+    const rollbackVoucher = async () => {
+      if (voucher) {
+        await supabase
+          .from("vouchers")
+          .update({ status: "active", used_at: null, booking_id: null })
+          .eq("id", voucher.id);
+      }
+    };
+
     // Vérifie également qu'il n'existe pas déjà
     // une réservation pour ce créneau
     const { data: existingBooking, error: existingError } =
@@ -81,12 +133,14 @@ export default async function handler(req, res) {
         .limit(1);
 
     if (existingError) {
+      await rollbackVoucher();
       return res.status(500).json({
         error: existingError.message
       });
     }
 
     if (existingBooking && existingBooking.length > 0) {
+      await rollbackVoucher();
       return res.status(409).json({
         error: "Ce créneau vient d'être réservé"
       });
@@ -102,18 +156,28 @@ export default async function handler(req, res) {
           last_name: lastName,
           email: email,
           phone: phone || null,
-          ticket: ticket,
-          participants: Number(participants) || 1,
+          ticket: voucher ? voucher.code : ticket,
+          participants: voucher
+            ? voucher.participants
+            : Number(participants) || 1,
           comment: comment || null,
-          source: "site"
+          source: voucher ? "bon" : "site"
         })
         .select()
         .single();
 
     if (bookingError) {
+      await rollbackVoucher();
       return res.status(500).json({
         error: bookingError.message
       });
+    }
+
+    if (voucher) {
+      await supabase
+        .from("vouchers")
+        .update({ booking_id: String(booking.id) })
+        .eq("id", voucher.id);
     }
 
     // Le créneau devient indisponible

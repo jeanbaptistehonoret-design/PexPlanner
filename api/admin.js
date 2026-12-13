@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { randomBytes } from "crypto";
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
@@ -168,9 +169,20 @@ export default async function handler(req, res) {
          REPONSE
       ========================= */
 
+      const vouchersResult = await supabase
+        .from("vouchers")
+        .select("*")
+        .order("created_at", { ascending: false });
+
       return res.status(200).json({
 
         success: true,
+
+        vouchers:
+          vouchersResult.error ? [] : (vouchersResult.data || []),
+
+        vouchersError:
+          vouchersResult.error ? vouchersResult.error.message : null,
 
         sessions:
           sessionsResult.data || [],
@@ -557,6 +569,65 @@ export default async function handler(req, res) {
 
 
     /* =========================
+       BONS CADEAUX
+    ========================= */
+
+    if (action === "createVoucher") {
+
+      const { sessionId, participants, recipientName, note, expiresAt, quantity } = body;
+
+      if (!sessionId) {
+        return res.status(400).json({ success: false, error: "Pack obligatoire." });
+      }
+
+      const count = Math.min(Math.max(Number(quantity) || 1, 1), 50);
+      const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+      const makeCode = () => {
+        const bytes = randomBytes(8);
+        let c = "";
+        for (let i = 0; i < 8; i++) c += alphabet[bytes[i] % alphabet.length];
+        return "PEX-" + c.slice(0, 4) + "-" + c.slice(4);
+      };
+
+      const rows = Array.from({ length: count }, () => ({
+        code: makeCode(),
+        session_id: String(sessionId),
+        participants: Math.min(Math.max(Number(participants) || 1, 1), 4),
+        recipient_name: recipientName || null,
+        note: note || null,
+        expires_at: expiresAt || null
+      }));
+
+      const { data, error } = await supabase
+        .from("vouchers")
+        .insert(rows)
+        .select();
+
+      if (error) {
+        throw new Error("Erreur création bon : " + error.message);
+      }
+
+      return res.status(200).json({ success: true, vouchers: data });
+    }
+
+    if (action === "deleteVoucher") {
+
+      const { voucherId } = body;
+
+      const { error } = await supabase
+        .from("vouchers")
+        .delete()
+        .eq("id", voucherId);
+
+      if (error) {
+        throw new Error("Erreur suppression bon : " + error.message);
+      }
+
+      return res.status(200).json({ success: true });
+    }
+
+
+    /* =========================
        LIBERER RESERVATION
     ========================= */
 
@@ -569,6 +640,12 @@ export default async function handler(req, res) {
 
 
       if (bookingId) {
+
+        // Si la réservation venait d'un bon, il redevient utilisable
+        await supabase
+          .from("vouchers")
+          .update({ status: "active", used_at: null, booking_id: null })
+          .eq("booking_id", String(bookingId));
 
         const { error } =
           await supabase
